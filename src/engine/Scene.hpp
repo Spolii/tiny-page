@@ -14,7 +14,7 @@
 // A script variable shown in the Inspector (declared in the script with public("name", default))
 struct Var {
     std::string name;
-    char        type   = 'n';   // 'n' number, 'b' boolean, 's' text
+    char        type   = 'n';   // 'n' number, 'b' boolean, 's' text, 'o' object (text = the object's name)
     float       number = 0;     // numbers, and booleans as 0 / 1
     std::string text;
 
@@ -49,6 +49,7 @@ struct Entity {
 
     // Camera
     bool  camera = false;                 // this object is a camera
+    bool  cameraPhysics = false;          // Process: false = Normal, true = Physics (smoothed between fixed steps)
     float zoom   = 1;                     // 2 = twice as close
     float background[3] = {24 / 255.0f, 24 / 255.0f, 34 / 255.0f};   // shown where nothing is drawn
 
@@ -147,9 +148,11 @@ struct Scene {
     }
 
     // The camera the Game view uses: the first camera in the list, or -1
-    int mainCamera() const {
-        for (int i = 0; i < int(entities.size()); ++i)
-            if (entities[i].camera) return i;
+    int mainCamera() const { return mainCamera(entities); }
+
+    static int mainCamera(const std::vector<Entity>& list) {
+        for (int i = 0; i < int(list.size()); ++i)
+            if (list[i].camera) return i;
         return -1;
     }
 
@@ -178,11 +181,13 @@ struct Scene {
     }
 
     // Indices from the bottom-most to the top-most entity (Z-Index, then list order)
-    std::vector<int> drawOrder() const {
-        std::vector<int> order(entities.size());
+    std::vector<int> drawOrder() const { return drawOrder(entities); }
+
+    static std::vector<int> drawOrder(const std::vector<Entity>& list) {
+        std::vector<int> order(list.size());
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(),
-                         [&](int a, int b) { return entities[a].zIndex < entities[b].zIndex; });
+                         [&](int a, int b) { return list[a].zIndex < list[b].zIndex; });
         return order;
     }
 
@@ -218,9 +223,12 @@ struct Scene {
         return hits;
     }
 
-    void draw(SDL_Renderer* r, const Frame& f) const {
-        for (int i : drawOrder()) {
-            const Entity& e = entities[i];
+    void draw(SDL_Renderer* r, const Frame& f) const { draw(r, f, entities); }
+
+    // Draws `list` (same objects as `entities`, possibly with smoothed positions)
+    void draw(SDL_Renderer* r, const Frame& f, const std::vector<Entity>& list) const {
+        for (int i : drawOrder(list)) {
+            const Entity& e = list[i];
             if (!e.visible) continue;
             const SDL_FRect dst = toPixels(bounds(e), f);
             SDL_Texture* tex = assets ? assets->texture(e.sprite) : nullptr;
@@ -238,13 +246,13 @@ struct Scene {
         if (!f.editor) return;
 
         // Editor-only things go on top of everything
-        const int main = mainCamera();
-        for (int i = 0; i < int(entities.size()); ++i)
-            if (entities[i].camera) cameraFrame(r, entities[i], f, i == main);
+        const int main = mainCamera(list);
+        for (int i = 0; i < int(list.size()); ++i)
+            if (list[i].camera) cameraFrame(r, list[i], f, i == main);
 
-        for (int i = 0; i < int(entities.size()); ++i) {
+        for (int i = 0; i < int(list.size()); ++i) {
             if (!isSelected(i)) continue;
-            const Entity&   e   = entities[i];
+            const Entity&   e   = list[i];
             const SDL_FRect dst = toPixels(bounds(e), f);
             quad(r, dst, e.rotation, 1, UI::accent);
             quad(r, dst, e.rotation, 2, UI::accent);

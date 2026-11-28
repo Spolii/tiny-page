@@ -102,11 +102,21 @@ public:
 
         updateTitle();
 
-        // Run the scripts
+        // Run the scripts: the fixed steps first (60 a second), then once per rendered frame
         const Uint64 now = SDL_GetTicksNS();
         const float  dt  = lastTicks ? std::min(float(now - lastTicks) / 1e9f, 0.1f) : 0.0f;
         lastTicks = now;
-        if (mode == Mode::Playing) scripting.update(scene, dt);
+        if (mode == Mode::Playing) {
+            accumulator += dt;
+            int steps = 0;
+            while (accumulator >= fixedStep && steps < 5) {
+                scripting.fixedUpdate(scene, fixedStep);
+                accumulator -= fixedStep;
+                ++steps;
+            }
+            if (steps == 5) accumulator = 0;   // far behind: drop the rest instead of spiralling
+            scripting.update(scene, dt);
+        }
 
         assetsFocusedLast = assetsFocused;   // so Delete knows what you clicked last
         assetsFocused     = false;
@@ -166,7 +176,8 @@ private:
     enum class Icon { Play, Pause, Stop, Lock, Unlock };
     enum class After { None, NewScene, OpenScene, OpenProject, NewProject, Quit };   // what to do once unsaved changes are dealt with
 
-    static constexpr int viewW = 320, viewH = 180;   // the game screen in scene units (at zoom 1)
+    static constexpr int   viewW = 320, viewH = 180;   // the game screen in scene units (at zoom 1)
+    static constexpr float fixedStep = 1.0f / 60.0f;   // seconds between fixed_update calls
 
     // Context menus: a popup's mouse button is part of its flags and 0 means LEFT,
     // so every menu names the right button explicitly.
@@ -343,11 +354,20 @@ private:
 
     // What the player sees: the world as the main camera looks at it
     void drawGame() {
+        // A Physics camera shows things between their last two physics steps, so motion stays smooth
+        std::vector<Entity>        smoothed;
+        const std::vector<Entity>* list = &scene.entities;
+        const int                  cam  = scene.mainCamera();
+        if (mode != Mode::Stopped && cam >= 0 && scene.entities[cam].cameraPhysics) {
+            smoothed = scene.entities;
+            scripting.interpolate(smoothed, accumulator / fixedStep);
+            list = &smoothed;
+        }
+
         float     cx = viewW / 2.0f, cy = viewH / 2.0f, zoom = 1;
         SDL_Color bg{24, 24, 34, 255};
-        const int cam = scene.mainCamera();
         if (cam >= 0) {
-            const Entity& c = scene.entities[cam];
+            const Entity& c = (*list)[cam];
             cx   = c.x;
             cy   = c.y;
             zoom = c.zoom;
@@ -362,7 +382,7 @@ private:
 
         SDL_SetRenderTarget(r, gameTex);
         UI::clear(r, bg);
-        scene.draw(r, f);
+        scene.draw(r, f, *list);
         SDL_SetRenderTarget(r, nullptr);
     }
 
@@ -377,6 +397,7 @@ private:
         mode          = Mode::Playing;
         renaming      = -1;
         selectGameTab = true;
+        accumulator   = 0;
         scripting.start(scene, assets.folder());
     }
 
@@ -790,6 +811,12 @@ private:
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("2 = twice as close. Scripts can change it with self.zoom.");
         ImGui::ColorEdit3("Background", e.background, ImGuiColorEditFlags_NoInputs);
 
+        static const char* const processes[] = {"Normal", "Physics"};
+        int process = e.cameraPhysics ? 1 : 0;
+        if (ImGui::Combo("Process", &process, processes, 2)) e.cameraPhysics = process == 1;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Normal: shown exactly as it is each frame.\nPhysics: shown smoothed between the 60 a second\nfixed_update steps. Use it when the camera follows\nsomething that moves in fixed_update.");
+
         if (scene.mainCamera() != scene.active)
             ImGui::TextDisabled("Not used: the first camera in the\nHierarchy is the main one.");
     }
@@ -811,7 +838,9 @@ private:
 
         for (const Var& def : info.defaults) {
             Var cur = def;
-            if (const Var* v = findVar(e.vars, def.name); v && v->type == def.type) cur = *v;
+            // an object is saved as its name, which reads back as text
+            const Var* v = findVar(e.vars, def.name);
+            if (v && (v->type == def.type || (def.type == 'o' && v->type == 's'))) cur = *v;
 
             bool changed = false;
             ImGui::PushID(def.name.c_str());
@@ -820,6 +849,20 @@ private:
             } else if (def.type == 'b') {
                 bool b = cur.number != 0;
                 if (ImGui::Checkbox(def.name.c_str(), &b)) { cur.number = b ? 1.0f : 0.0f; changed = true; }
+            } else if (def.type == 'o') {
+                if (ImGui::BeginCombo(def.name.c_str(), cur.text.empty() ? "None" : cur.text.c_str())) {
+                    if (ImGui::Selectable("None", cur.text.empty())) { cur.text.clear(); changed = true; }
+                    for (int i = 0; i < int(scene.entities.size()); ++i) {
+                        ImGui::PushID(i);
+                        if (ImGui::Selectable(scene.entities[i].name.c_str(), scene.entities[i].name == cur.text)) {
+                            cur.text = scene.entities[i].name;
+                            changed  = true;
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+                cur.type = 'o';
             } else {
                 changed = ImGui::InputText(def.name.c_str(), &cur.text);
             }
@@ -849,6 +892,7 @@ private:
             if (e.zIndex != before.zIndex)     o.zIndex = e.zIndex;
             if (tintChanged)                   std::copy(std::begin(e.tint), std::end(e.tint), std::begin(o.tint));
             if (e.camera != before.camera)     o.camera = e.camera;
+            if (e.cameraPhysics != before.cameraPhysics) o.cameraPhysics = e.cameraPhysics;
             if (e.zoom != before.zoom)         o.zoom = e.zoom;
             if (backChanged)                   std::copy(std::begin(e.background), std::end(e.background), std::begin(o.background));
             if (e.script != before.script)     { o.script = e.script; o.vars.clear(); }
@@ -1301,6 +1345,7 @@ private:
     Scene         scene;
     Scripting     scripting;
     Mode          mode          = Mode::Stopped;
+    float         accumulator   = 0;       // time not yet used by fixed_update steps
     Uint64        lastTicks     = 0;
     size_t        lastLogCount  = 0;
     bool          refreshAssets = false;

@@ -53,6 +53,7 @@ inline bool save(const std::filesystem::path& path, const std::vector<Entity>& e
         if (e.camera) {
             out += "      camera = true,\n";
             if (e.zoom != 1) out += "      zoom = " + number(e.zoom) + ",\n";
+            if (e.cameraPhysics) out += "      process = \"physics\",\n";
             if (!std::equal(std::begin(e.background), std::end(e.background), std::begin(base.background)))
                 out += "      background = " + floats(e.background, 3) + ",\n";
         }
@@ -94,6 +95,7 @@ inline Entity readEntity(lua_State* L) {
     e.zIndex   = int(num(L, "z_index", 0));
     e.camera   = flag(L, "camera", false);
     e.zoom     = num(L, "zoom", 1);
+    e.cameraPhysics = str(L, "process", "normal") == "physics";
     e.script   = str(L, "script");
     readFloats(L, "tint", e.tint, 4);
     readFloats(L, "background", e.background, 3);
